@@ -364,17 +364,9 @@ function summarizeIc(series, days, isExploreFn, lag) {
   return { explore: ex, confirm: cf, years: { same, total }, pass };
 }
 
-export function runStudy(dataset, options = {}) {
-  const o = { ...DEFAULTS, ...options };
-  const { days, stocks, events } = dataset;
-  const T = days.length;
+// 流動性: 買う日より前の vaWindow 営業日の平均売買代金が minVa 以上なら 1(銘柄×日付の平坦な配列)
+export function computeLiquidity(stocks, T, o) {
   const S = stocks.length;
-  const holds = o.holds;
-  const H = holds.length;
-  const cost = o.costPct / 100;
-  const isExplore = (i) => days[i] <= o.exploreEnd;
-
-  // --- 流動性(買う日より前の vaWindow 営業日の平均売買代金)
   const liq = new Uint8Array(S * T);
   for (let s = 0; s < S; s++) {
     const va = stocks[s].va;
@@ -397,6 +389,21 @@ export function runStudy(dataset, options = {}) {
       }
     }
   }
+  return liq;
+}
+
+export function runStudy(dataset, options = {}) {
+  const o = { ...DEFAULTS, ...options };
+  const { days, stocks, events } = dataset;
+  const T = days.length;
+  const S = stocks.length;
+  const holds = o.holds;
+  const H = holds.length;
+  const cost = o.costPct / 100;
+  const isExplore = (i) => days[i] <= o.exploreEnd;
+
+  // --- 流動性(買う日より前の vaWindow 営業日の平均売買代金)
+  const liq = computeLiquidity(stocks, T, o);
 
   // --- イベントを銘柄・日付に結びつける
   const codeIdx = new Map();

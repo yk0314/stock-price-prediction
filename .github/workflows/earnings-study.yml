@@ -27,13 +27,17 @@ on:
         required: false
         default: '50000000'
       holds:
-        description: '保有営業日(カンマ区切り)'
+        description: '保有営業日(カンマ区切り。空欄=revisionは1,3,5,10 / earningsは1,3,5,10,20)'
         required: false
-        default: '1,3,5,10,20'
+        default: ''
+      study:
+        description: '実行する検証(revision=上方修正の現実性チェック / earnings=決算データ検証 / all=両方)'
+        required: false
+        default: 'revision'
       use_cache:
-        description: '保存済みの取得データがあれば再取得せず計算だけやり直す(true/false。期間は保存時のまま)'
+        description: '保存済みの取得データがあれば再取得せず計算だけやり直す(true/false。期間は保存時のまま。旧形式なら日足だけ取り直す)'
         required: false
-        default: 'false'
+        default: 'true'
       min_interval_ms:
         description: 'リクエスト間隔(ミリ秒)'
         required: false
@@ -71,6 +75,7 @@ jobs:
           HOLDS: ${{ inputs.holds }}
           MIN_INTERVAL_MS: ${{ inputs.min_interval_ms }}
           USE_CACHE: ${{ inputs.use_cache }}
+          STUDY: ${{ inputs.study }}
           NODE_OPTIONS: --max-old-space-size=4096
         run: node scripts/analyze-earnings-jquants.js
       - name: Save fetched data
@@ -85,6 +90,8 @@ jobs:
         with:
           name: earnings-study
           path: |
+            data/revision-study.txt
+            data/revision-study.json
             data/earnings-study.txt
             data/earnings-study.json
             data/earnings-events.json
