@@ -1,0 +1,70 @@
+name: Revision Tracker (forward test)
+
+# 上方修正の追跡検証(紙の売買)。毎営業日の夜に、その日の上方修正を記録し、
+# 翌営業日の始値から3・5・10日後までの成績を積み上げる。売買は一切行わない。
+# J-Quantsだけにアクセスし、D1・KV・Gemini・pipelineには触れない。
+# 平日21:00 JSTに実行(pipelineの終了後)。状態はActionsのキャッシュに保存し、成果物にも控えを残す。
+on:
+  schedule:
+    - cron: '0 12 * * 1-5'
+  workflow_dispatch:
+    inputs:
+      start_date:
+        description: '追跡の開始日(新しく始めるときだけ有効。保存済みの状態があればそちらを優先)'
+        required: false
+        default: '2026-11-30'
+      holds:
+        description: '保有営業日(カンマ区切り)'
+        required: false
+        default: '3,5,10'
+      min_interval_ms:
+        description: 'リクエスト間隔(ミリ秒)'
+        required: false
+        default: '1250'
+
+concurrency:
+  group: revision-tracker
+  cancel-in-progress: false
+
+jobs:
+  track:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Restore tracker state
+        uses: actions/cache/restore@v4
+        with:
+          path: data/tracker
+          key: tracker-state-restore
+          restore-keys: |
+            tracker-state-
+      - name: Run tracker
+        env:
+          JQUANTS_API_KEY: ${{ secrets.JQUANTS_API_KEY }}
+          START_DATE: ${{ inputs.start_date || '2026-11-30' }}
+          HOLDS: ${{ inputs.holds || '3,5,10' }}
+          MIN_INTERVAL_MS: ${{ inputs.min_interval_ms || '1250' }}
+          NODE_OPTIONS: --max-old-space-size=4096
+        run: node scripts/track-revisions.js
+      - name: Save tracker state
+        if: ${{ always() && hashFiles('data/tracker/state.json') != '' }}
+        uses: actions/cache/save@v4
+        with:
+          path: data/tracker
+          key: tracker-state-${{ github.run_id }}
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: revision-tracker
+          path: |
+            data/tracker/report.txt
+            data/tracker/today.txt
+            data/tracker/candidates.csv
+            data/tracker/state.json
+          retention-days: 90
+          if-no-files-found: ignore
