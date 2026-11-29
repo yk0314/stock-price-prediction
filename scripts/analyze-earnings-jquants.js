@@ -2,16 +2,17 @@
 // 決算データの検証(J-Quantsから直接取得。D1・KV・Geminiには一切触れない)。
 //   取得: 取引カレンダー / 日足(1営業日1リクエスト) / 財務(fins/summary、開示日ごとに1リクエスト)
 //   計算: src/earningsStudy.js(決算またぎ・決算後の動き・業績の物差し) / src/revisionStudy.js(上方修正の現実性チェック)
+//         src/revisionRuleCheck.js(上方修正ルールを固定して年別の安定性を見る)
 //   出力: data/*.txt(読む用) / data/*.json(全数値) / data/earnings-events.json(決算イベント)
 //
 // 環境変数:
 //   JQUANTS_API_KEY (必須)
-//   STUDY                revision(既定) / earnings / all
+//   STUDY                revision(既定。上方修正の現実性チェック) / rule(上方修正ルールの年別安定性) / earnings / all
 //   FROM / TO            取得期間(既定: 今日の5年前の2日後 〜 今日)
 //   EXPLORE_END          探索期間の最終日(既定 2024-06-30。これより後が確認期間)
 //   COST_PCT             往復コスト%(既定 0.3)
 //   MIN_VA               買う日より前20営業日の平均売買代金(円)の下限(既定 50000000)
-//   HOLDS                保有営業日(既定 earnings: 1,3,5,10,20 / revision: 1,3,5,10)
+//   HOLDS                保有営業日(既定 earnings: 1,3,5,10,20 / revision: 1,3,5,10 / rule: 3,5,10)
 //   MIN_INTERVAL_MS      リクエスト間隔ms(既定 1250 = 毎分約48回)
 //   USE_CACHE=1          data/cache に保存済みのデータがあれば再取得せず計算だけやり直す(期間は保存時のまま)
 //                        旧形式(ストップ高フラグなし)の保存データは、財務はそのまま使い、日足だけ取り直す
@@ -19,6 +20,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { buildEvents, formatReport, runStudy, toIsoDate, toShortCode } from '../src/earningsStudy.js';
 import { FLAG, formatRevisionReport, runRevisionStudy } from '../src/revisionStudy.js';
+import { formatRuleReport, runRuleCheck } from '../src/revisionRuleCheck.js';
 
 const BASE = process.env.JQUANTS_BASE || 'https://api.jquants.com/v2';
 const API_KEY = process.env.JQUANTS_API_KEY;
@@ -307,8 +309,8 @@ async function loadData(t0) {
 async function main() {
   const t0 = Date.now();
   fs.mkdirSync(OUT_DIR, { recursive: true });
-  if (!['revision', 'earnings', 'all'].includes(STUDY)) {
-    throw new Error(`STUDY は revision / earnings / all のいずれかにしてください(指定: ${STUDY})`);
+  if (!['revision', 'rule', 'earnings', 'all'].includes(STUDY)) {
+    throw new Error(`STUDY は revision / rule / earnings / all のいずれかにしてください(指定: ${STUDY})`);
   }
 
   const { days, stocks, finRows } = await loadData(t0);
@@ -342,6 +344,16 @@ async function main() {
     const report = formatRevisionReport(result);
     fs.writeFileSync(path.join(OUT_DIR, 'revision-study.json'), JSON.stringify(result));
     fs.writeFileSync(path.join(OUT_DIR, 'revision-study.txt'), report);
+    console.log('');
+    console.log(report);
+    console.log('');
+  }
+  if (STUDY === 'rule' || STUDY === 'all') {
+    console.log(`上方修正ルールの年別チェックを開始(経過${elapsed(t0)}分)`);
+    const result = runRuleCheck(dataset, { ...common, holds: holdsFor('3,5,10') });
+    const report = formatRuleReport(result);
+    fs.writeFileSync(path.join(OUT_DIR, 'revision-rule.json'), JSON.stringify(result));
+    fs.writeFileSync(path.join(OUT_DIR, 'revision-rule.txt'), report);
     console.log('');
     console.log(report);
     console.log('');

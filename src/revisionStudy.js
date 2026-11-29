@@ -87,12 +87,11 @@ function computeAllMean(stocks, liq, T, holds) {
   });
 }
 
-export function runRevisionStudy(dataset, options = {}) {
-  const o = { ...REVISION_DEFAULTS, ...options };
+// 検証に共通する前処理: 流動性・市場平均・予想修正イベント・保有日数ごとの成績
+export function prepareRevisionRecs(dataset, o) {
   const { days, stocks, events } = dataset;
   const T = days.length;
   const holds = o.holds;
-  const cost = o.costPct / 100;
   const isExplore = (i) => days[i] <= o.exploreEnd;
 
   const liq = computeLiquidity(stocks, T, o);
@@ -115,12 +114,6 @@ export function runRevisionStudy(dataset, options = {}) {
   // 「上位20%」の区切り値: 前回と同じ定義(探索期間のイベントの80%点)
   const exploreVals = evs.filter((x) => isExplore(x.entry)).map((x) => x.v).sort((a, b) => a - b);
   const p80 = exploreVals.length >= 100 ? quantileSorted(exploreVals, 0.8) : null;
-
-  const GROUPS = [
-    { key: 'top20', label: p80 === null ? '上位20%(省略)' : `修正率の上位20%(> ${(p80 * 100).toFixed(1)}%)`, test: (v) => p80 !== null && v > p80 },
-    { key: 'ge10', label: '修正率 +10%以上', test: (v) => v >= 0.1 },
-    { key: 'ge30', label: '修正率 +30%以上', test: (v) => v >= 0.3 },
-  ];
 
   // 各保有日数ごとのイベント成績
   const recs = holds.map(() => []);
@@ -145,6 +138,20 @@ export function runRevisionStudy(dataset, options = {}) {
       });
     }
   }
+
+  return { days, stocks, T, holds, isExplore, liq, allMean, evs, p80, hasFlags, recs };
+}
+
+export function runRevisionStudy(dataset, options = {}) {
+  const o = { ...REVISION_DEFAULTS, ...options };
+  const { days, stocks, T, holds, isExplore, evs, p80, hasFlags, recs } = prepareRevisionRecs(dataset, o);
+  const cost = o.costPct / 100;
+
+  const GROUPS = [
+    { key: 'top20', label: p80 === null ? '上位20%(省略)' : `修正率の上位20%(> ${(p80 * 100).toFixed(1)}%)`, test: (v) => p80 !== null && v > p80 },
+    { key: 'ge10', label: '修正率 +10%以上', test: (v) => v >= 0.1 },
+    { key: 'ge30', label: '修正率 +30%以上', test: (v) => v >= 0.3 },
+  ];
 
   const cm = (rows) =>
     clusterMean(

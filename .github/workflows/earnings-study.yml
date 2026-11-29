@@ -27,11 +27,11 @@ on:
         required: false
         default: '50000000'
       holds:
-        description: '保有営業日(カンマ区切り。空欄=revisionは1,3,5,10 / earningsは1,3,5,10,20)'
+        description: '保有営業日(カンマ区切り。空欄=revisionは1,3,5,10 / ruleは3,5,10 / earningsは1,3,5,10,20)'
         required: false
         default: ''
       study:
-        description: '実行する検証(revision=上方修正の現実性チェック / earnings=決算データ検証 / all=両方)'
+        description: '実行する検証(revision=上方修正の現実性チェック / rule=上方修正ルールの年別安定性 / earnings=決算データ検証 / all=全部)'
         required: false
         default: 'revision'
       use_cache:
@@ -90,6 +90,8 @@ jobs:
         with:
           name: earnings-study
           path: |
+            data/revision-rule.txt
+            data/revision-rule.json
             data/revision-study.txt
             data/revision-study.json
             data/earnings-study.txt
