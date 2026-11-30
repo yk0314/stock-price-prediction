@@ -1,0 +1,80 @@
+name: Move Study (manual)
+
+# 「動く量の見込み(ATR%)」の区分表。保有銘柄の手放し基準を決めるための検証。
+# J-Quantsの日足だけを5年分取得する(約65分)。D1・KV・Geminiは使わない。手動実行専用。
+# 平日17:00〜19:30 JSTのpipeline実行中は避ける(J-Quantsのレート制限を共有するため)。
+on:
+  workflow_dispatch:
+    inputs:
+      from:
+        description: '取得開始日(空欄=今日の5年前の2日後。試運転は 2026-03-02 など)'
+        required: false
+        default: ''
+      to:
+        description: '取得終了日(空欄=今日)'
+        required: false
+        default: ''
+      explore_end:
+        description: '探索期間の最終日(これより後が確認期間)'
+        required: false
+        default: '2024-06-30'
+      holds:
+        description: '保有営業日(カンマ区切り)'
+        required: false
+        default: '3,5,10'
+      use_cache:
+        description: '保存済みの日足があれば再取得せず計算だけやり直す(true/false)'
+        required: false
+        default: 'true'
+      min_interval_ms:
+        description: 'リクエスト間隔(ミリ秒)'
+        required: false
+        default: '1250'
+
+concurrency:
+  group: jquants-study
+  cancel-in-progress: false
+
+jobs:
+  study:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Restore fetched data
+        if: ${{ inputs.use_cache == 'true' }}
+        uses: actions/cache/restore@v4
+        with:
+          path: data/cache-move
+          key: move-study-data-restore
+          restore-keys: |
+            move-study-data-
+      - name: Run move study
+        env:
+          JQUANTS_API_KEY: ${{ secrets.JQUANTS_API_KEY }}
+          FROM: ${{ inputs.from }}
+          TO: ${{ inputs.to }}
+          EXPLORE_END: ${{ inputs.explore_end }}
+          HOLDS: ${{ inputs.holds }}
+          USE_CACHE: ${{ inputs.use_cache }}
+          MIN_INTERVAL_MS: ${{ inputs.min_interval_ms }}
+          NODE_OPTIONS: --max-old-space-size=4096
+        run: node scripts/analyze-move-jquants.js
+      - name: Save fetched data
+        if: ${{ always() && hashFiles('data/cache-move/.fetched') != '' }}
+        uses: actions/cache/save@v4
+        with:
+          path: data/cache-move
+          key: move-study-data-${{ github.run_id }}
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: move-study
+          path: |
+            data/move-study.txt
+            data/move-study.json
+          if-no-files-found: ignore
