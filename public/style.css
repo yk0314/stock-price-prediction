@@ -1888,3 +1888,51 @@ a {
     content: none;
   }
 }
+
+/* ---- 保有銘柄カード: 動く量(ATR%)。参考表示 ---- */
+.holding-movement {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--glass-bg);
+}
+
+.holding-movement.is-low {
+  border-left-color: var(--accent);
+}
+
+.holding-movement-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.movement-meter {
+  display: inline-flex;
+  gap: 2px;
+  align-items: flex-end;
+}
+
+.movement-meter i {
+  display: block;
+  width: 6px;
+  height: 12px;
+  border-radius: 2px;
+  background: var(--border-strong);
+}
+
+.movement-meter i.on {
+  background: var(--text-muted);
+}
+
+.holding-movement.is-low .movement-meter i.on {
+  background: var(--accent);
+}
+
+.badge-muted {
+  color: var(--text-muted);
+  background: var(--hold-bg);
+}

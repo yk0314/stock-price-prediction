@@ -7,10 +7,12 @@
 // 行い、KVエンドポイント群と同様にWorkers側では大掛かりな加工・集計処理は行わない設計を維持する
 // （trades→holdings/損益の計算のみ例外的にWorkers側で行う。個人の取引記録程度の件数を前提とした
 //  軽量な計算であり、CPU時間制限に抵触する規模ではない）。
+// /api/holdings の各銘柄に添える「動く量(ATR%)」は参考表示で、stock_pricesの直近15行を主キーで引いて計算する(movement.mjs)。
 //
 // バインディング: wrangler.toml で STOCK_KV という名前のKV Namespace、
 // DBという名前のD1 Databaseをバインドしている前提。
 
+import { computeMovement } from "./movement.mjs";
 import {
   buildHoldings,
   buildPerformance,
@@ -187,6 +189,30 @@ async function fetchLatestEvaluationForCode(db, code) {
     .first();
 
   return row ? mapEvaluationRow(row) : null;
+}
+
+/**
+ * 保有銘柄の「動く量(ATR%)」の計算用に、直近15行(ATR14に必要な行数)の高値・安値・終値を日付昇順で返す。
+ * 主キー(code, date)で引く軽量な1クエリ。失敗・データ不足のときは null(動く量は出さないだけで、保有銘柄の表示は壊さない)。
+ */
+async function fetchMovementForCode(db, code) {
+  try {
+    const { results } = await db
+      .prepare(
+        `SELECT date, high, low, close
+         FROM stock_prices
+         WHERE code = ?
+         ORDER BY date DESC
+         LIMIT 15`
+      )
+      .bind(code)
+      .all();
+    const rowsAsc = (results ?? []).slice().reverse();
+    return computeMovement(rowsAsc);
+  } catch (err) {
+    console.error(`[worker] 動く量の計算に失敗 code=${code}: ${err.message}`);
+    return null;
+  }
 }
 
 /**
@@ -861,7 +887,12 @@ export default {
             purchaseEvaluationById,
             dataAsOfByCode
           );
-          return jsonResponse(holdings);
+          // 動く量(ATR%)を各銘柄に添える。参考表示のみで、AI評価や既存の項目は一切変えない。
+          const movementEntries = await Promise.all(
+            holdings.map(async (h) => [h.code, await fetchMovementForCode(env.DB, h.code)])
+          );
+          const movementByCode = new Map(movementEntries);
+          return jsonResponse(holdings.map((h) => ({ ...h, movement: movementByCode.get(h.code) ?? null })));
         } catch (err) {
           console.error(`[worker] GET /api/holdings 失敗: ${err.message}`);
           return errorResponse(500);

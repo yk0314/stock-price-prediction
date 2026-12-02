@@ -1291,6 +1291,37 @@ function sortHoldingsByAcquisitionDesc(holdings, latestBuyDateByCode) {
 }
 
 /**
+ * 保有銘柄カードの「動く量」(ATR%)。直近14日の平均値幅と、過去5年の同じ区分の実績(5日保有)を表示する参考情報。
+ * AI評価や「今どうすべきか」の判定には影響しない。計算できない銘柄(movementがnull)は何も出さない。
+ */
+function renderMovementBlock(m) {
+  if (!m || !Number.isFinite(m.atrPct)) return "";
+  const ref = m.reference ?? {};
+  const meter = Array.from({ length: m.bucketCount ?? 10 }, (_, i) => `<i class="${i < m.bucket ? "on" : ""}"></i>`).join("");
+  const refText =
+    ref.reach3Pct !== undefined
+      ? `過去5年の同じ区分(${m.bucket}/${m.bucketCount ?? 10}): ${ref.horizonDays ?? 5}日以内に+3%まで上がった割合 ${ref.reach3Pct}%(全体 ${ref.overallReach3Pct}%)・ほぼ動かない割合 ${ref.dormantPct}%(全体 ${ref.overallDormantPct}%)`
+      : "";
+  return `
+    <div class="holding-movement ${m.lowMovement ? "is-low" : ""}">
+      <div class="holding-movement-head">
+        <span class="metric-label">動く量</span>
+        <span class="num">ATR ${m.atrPct.toFixed(1)}%</span>
+        <span class="movement-meter" role="img" aria-label="動く量 ${m.bucket}/${m.bucketCount ?? 10}">${meter}</span>
+        ${m.lowMovement ? '<span class="badge badge-muted">動きが小さい</span>' : ""}
+      </div>
+      ${refText ? `<div class="meta-line">${refText}</div>` : ""}
+      ${
+        m.lowMovement
+          ? '<div class="meta-line">過去5年で最も動かない10%の区分です。資金を他に回すかの参考で、売買の判断ではありません。</div>'
+          : ""
+      }
+      <div class="meta-line">データ基準日: ${esc(m.asOf ?? "-")}</div>
+    </div>
+  `;
+}
+
+/**
  * 保有銘柄カード。detailed=true(保有銘柄画面)のときは、AI評価の変化と「売却(SELL登録)」ボタンも表示する。
  * false(ホームのプレビュー)のときは従来どおりのコンパクト表示。
  */
@@ -1338,6 +1369,7 @@ function renderHoldingCard(h, acquisitionDate, { detailed = true } = {}) {
   }</span>
           </div>
         </div>
+        ${detailed ? renderMovementBlock(h.movement) : ""}
         <div class="holding-action-hint">
           今どうすべきか: <span class="${judgement.hintClass}">${judgement.hint}</span>
         </div>
