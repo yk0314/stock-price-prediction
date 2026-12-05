@@ -7,7 +7,8 @@
 // 行い、KVエンドポイント群と同様にWorkers側では大掛かりな加工・集計処理は行わない設計を維持する
 // （trades→holdings/損益の計算のみ例外的にWorkers側で行う。個人の取引記録程度の件数を前提とした
 //  軽量な計算であり、CPU時間制限に抵触する規模ではない）。
-// /api/holdings の各銘柄に添える「動く量(ATR%)」は参考表示で、stock_pricesの直近15行を主キーで引いて計算する(movement.mjs)。
+// /api/holdings の各銘柄に添える、および /api/movement(ランキング・候補カード用)で返す「動く量(ATR%)」は参考表示で、
+// stock_pricesの直近15行を銘柄ごとに主キーで引いて計算する(movement.mjs)。
 //
 // バインディング: wrangler.toml で STOCK_KV という名前のKV Namespace、
 // DBという名前のD1 Databaseをバインドしている前提。
@@ -28,6 +29,9 @@ import {
 
 const DEFAULT_RANKING_LIMIT = 20;
 const MAX_RANKING_LIMIT = 100;
+// /api/movement で一度に調べる銘柄の上限。銘柄ごとに1クエリ(主キーで15行)を使うため、Workers Freeの
+// 「1リクエストあたりのD1クエリ数 50」に十分収まる数にしてある。
+const MAX_MOVEMENT_CODES = 25;
 
 // ランキング日の切り替え境界: 日本時間の17:00(日次の自動実行の開始時刻と同じ)。
 // generated_at(UTC)に (JSTとの時差9時間 - 境界17時間) = -8時間 を加えた日付が「ランキング日」になる。
@@ -600,6 +604,21 @@ export default {
           console.error(`[worker] /api/ranking D1クエリ失敗: ${err.message}`);
           return errorResponse(500);
         }
+      }
+
+      // GET /api/movement?codes=7203,6327 — 候補カード用の「動く量(ATR%)」。参考表示のみ。
+      // 返り値は { "7203": {atrPct,bucket,...}, "6327": null } の形(計算できない銘柄は null)。
+      // 一度に調べられるのは最大25銘柄(D1クエリ数の上限対策)。銘柄コードの形式が不正なものは無視する。
+      if (path === "/api/movement") {
+        if (!env.DB) return jsonResponse({});
+        const codes = [];
+        for (const raw of (url.searchParams.get("codes") ?? "").split(",")) {
+          const code = raw.trim();
+          if (/^[0-9A-Za-z]{4,5}$/.test(code) && !codes.includes(code)) codes.push(code);
+          if (codes.length >= MAX_MOVEMENT_CODES) break;
+        }
+        const entries = await Promise.all(codes.map(async (code) => [code, await fetchMovementForCode(env.DB, code)]));
+        return jsonResponse(Object.fromEntries(entries));
       }
 
       // GET /api/stocks — 特徴量計算に成功した銘柄の一覧（コード・価格・データ基準日）

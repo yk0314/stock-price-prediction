@@ -1936,3 +1936,17 @@ a {
   color: var(--text-muted);
   background: var(--hold-bg);
 }
+
+/* 候補(ランキング)カードの動く量。後から差し込むので、空の間は場所を取らない */
+.rank-movement:empty {
+  display: none;
+}
+
+.rank-movement .holding-movement {
+  margin-top: 12px;
+}
+
+/* 保有カード: 動く量の枠と「今どうすべきか」の行の間の余白 */
+.holding-movement + .holding-action-hint {
+  margin-top: 12px;
+}

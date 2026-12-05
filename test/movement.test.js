@@ -202,8 +202,9 @@ const app = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
 const css = readFileSync(new URL("../public/style.css", import.meta.url), "utf8");
 
 function extractFunction(src, name) {
-  const start = src.indexOf(`function ${name}(`);
+  let start = src.indexOf(`function ${name}(`);
   assert.ok(start >= 0, `${name} が見つかりません`);
+  if (src.slice(start - 6, start) === "async ") start -= 6; // async function も丸ごと取り出す
   const end = src.indexOf("\n}\n", start);
   return src.slice(start, end + 3);
 }
@@ -237,4 +238,103 @@ test("画面: renderMovementBlock は movement が無いと何も出さず、区
   const htmlMid = ctx.renderMovementBlock(mid);
   assert.ok(!/動きが小さい/.test(htmlMid));
   assert.ok(!/売買の判断ではありません/.test(htmlMid));
+});
+
+// ---- 候補(ランキング)カード用: /api/movement ---------------------------------
+
+test("/api/movement: 指定した銘柄の動く量を返し、計算できない銘柄・不正なコードは扱いを分ける", { skip }, async () => {
+  const { sqlite, call } = await setup();
+  insertPrices(sqlite, "7203", 30, { base: 3000, range: 30 }); // 区分1
+  insertPrices(sqlite, "6327", 30, { base: 1500, range: 150 }); // 区分10
+  const res = await call("GET", "/api/movement?codes=7203,6327,9999,7203,%20,ab,<script>,12345678");
+  assert.equal(res.status, 200);
+  assert.deepEqual(Object.keys(res.body).sort(), ["6327", "7203", "9999"]); // 重複・不正な形式は除かれる
+  assert.equal(res.body["7203"].bucket, 1);
+  assert.equal(res.body["7203"].lowMovement, true);
+  assert.equal(res.body["6327"].bucket, 10);
+  assert.equal(res.body["9999"], null); // 株価が無い銘柄は null
+});
+
+test("/api/movement: codes が無い・空なら {}、25銘柄までに制限する", { skip }, async () => {
+  const { call } = await setup();
+  assert.deepEqual((await call("GET", "/api/movement")).body, {});
+  assert.deepEqual((await call("GET", "/api/movement?codes=")).body, {});
+  const many = Array.from({ length: 40 }, (_, i) => String(1000 + i)).join(",");
+  const res = await call("GET", `/api/movement?codes=${many}`);
+  assert.equal(Object.keys(res.body).length, 25);
+});
+
+test("/api/movement: D1の読み取りが失敗しても 200 で、動く量が null になるだけ", { skip }, async () => {
+  const { call } = await setup({ failPriceQuery: true });
+  const res = await call("GET", "/api/movement?codes=7203,6327");
+  assert.equal(res.status, 200);
+  assert.deepEqual(res.body, { 7203: null, 6327: null });
+});
+
+// ---- 候補カードの画面 -----------------------------------------------------------
+
+test("画面: 候補カードに動く量の枠があり、ホームとランキングの両方で後から差し込む", () => {
+  const card = extractFunction(app, "renderRankingCard");
+  assert.match(card, /data-movement-code="\$\{item\.code\}"/);
+  assert.match(app, /rankingPreviewEl\.innerHTML = displayRanking\.length[\s\S]*?attachMovementToCards\(rankingPreviewEl\);/);
+  assert.match(app, /attachMovementToCards\(el\);\s*\} catch \(err\) \{\s*el\.innerHTML = `<div class="no-data">現在データを取得できませんでした/);
+  assert.match(css, /\.rank-movement:empty\s*\{\s*display:\s*none/);
+  // ランキングの並び順・点数・買う補助には動く量を使わない
+  assert.ok(!/movement/.test(extractFunction(app, "sortRankingForDisplay")));
+  const placeholder = '<div class="rank-movement" data-movement-code="${item.code}"></div>';
+  assert.ok(card.includes(placeholder));
+  assert.ok(!/movement/.test(card.replace(placeholder, "")), "買う補助(buyAssistSources)などに動く量を渡していません");
+});
+
+test("画面: 候補カードでは区分1に買う前の注意、区分10に「平均の超過はマイナス」の注記を出す", () => {
+  const ctx = vm.createContext({});
+  vm.runInContext(`${extractFunction(app, "esc")}\n${extractFunction(app, "renderMovementBlock")}`, ctx);
+  const quiet = computeMovement(rowsFrom(20, { base: 1000, range: 8 }));
+  const wild = computeMovement(rowsFrom(20, { base: 1000, range: 90 }));
+  const mid = computeMovement(rowsFrom(20, { base: 1000, range: 20 }));
+
+  assert.match(ctx.renderMovementBlock(quiet, { context: "candidate" }), /買う前の参考で、売買の判断ではありません/);
+  assert.match(ctx.renderMovementBlock(quiet, { context: "holding" }), /資金を他に回すかの参考/);
+  for (const context of ["candidate", "holding"]) {
+    const html = ctx.renderMovementBlock(wild, { context });
+    assert.match(html, /最も動く10%の区分/);
+    assert.match(html, /平均の超過リターンはマイナス/);
+    assert.ok(!/動きが小さい/.test(html));
+    assert.ok(!/最も動く10%の区分/.test(ctx.renderMovementBlock(mid, { context })));
+  }
+});
+
+test("画面: attachMovementToCards は空の枠に差し込み、取得失敗でも例外を出さず何も書かない", async () => {
+  const slots = () => ["7203", "6327", "9999"].map((code) => ({ dataset: { movementCode: code }, innerHTML: "" }));
+  const quiet = computeMovement(rowsFrom(20, { base: 1000, range: 8 }));
+  const requested = [];
+  const make = (fetchJson) => {
+    const ctx = vm.createContext({ fetchJson });
+    vm.runInContext(
+      `${extractFunction(app, "esc")}\n${extractFunction(app, "renderMovementBlock")}\n${extractFunction(app, "attachMovementToCards")}`,
+      ctx
+    );
+    return ctx;
+  };
+
+  const ok = make(async (path) => {
+    requested.push(path);
+    return { 7203: quiet, 6327: null }; // 9999 は応答に無い
+  });
+  const s1 = slots();
+  await ok.attachMovementToCards({ querySelectorAll: () => s1 });
+  assert.deepEqual(requested, ["/api/movement?codes=7203,6327,9999"]);
+  assert.match(s1[0].innerHTML, /動きが小さい/);
+  assert.equal(s1[1].innerHTML, "");
+  assert.equal(s1[2].innerHTML, "");
+
+  const ng = make(async () => {
+    throw new Error("network");
+  });
+  const s2 = slots();
+  await ng.attachMovementToCards({ querySelectorAll: () => s2 });
+  assert.ok(s2.every((el) => el.innerHTML === ""));
+
+  const none = make(async () => assert.fail("枠が無いのにAPIを呼んでいます"));
+  await none.attachMovementToCards({ querySelectorAll: () => [] });
 });

@@ -857,6 +857,7 @@ async function loadHome() {
       : ranking.length === 0
         ? `<div class="no-data">本日のランキングデータがありません。</div>`
         : `<div class="no-data">現在、購入候補となる評価結果がありません。</div>`;
+    attachMovementToCards(rankingPreviewEl);
 
     const dateByCode = await getLatestBuyDateByCode();
     const sortedHoldings = sortHoldingsByAcquisitionDesc(holdings, dateByCode);
@@ -928,6 +929,7 @@ function renderRankingCard(item, rank) {
           <span class="metric-value num">${item.expectedHoldingDays ?? "-"}日</span>
         </div>
       </div>
+      <div class="rank-movement" data-movement-code="${item.code}"></div>
       ${item.summary ? `<p class="rank-card-summary">${esc(item.summary)}</p>` : ""}
       <div class="meta-line">評価日: ${item.evaluationDate ?? "-"} ／ データ基準日: ${item.dataAsOfDate ?? "-"}</div>
       </a>
@@ -956,6 +958,7 @@ async function loadRanking() {
     el.innerHTML = display.length
       ? display.map((item, i) => renderRankingCard(item, i + 1)).join("")
       : `<div class="no-data">現在、表示できる評価結果がありません（保有銘柄は除外されています）。</div>`;
+    attachMovementToCards(el);
   } catch (err) {
     el.innerHTML = `<div class="no-data">現在データを取得できませんでした。しばらくしてから再度お試しください。</div>`;
   }
@@ -1291,34 +1294,63 @@ function sortHoldingsByAcquisitionDesc(holdings, latestBuyDateByCode) {
 }
 
 /**
- * 保有銘柄カードの「動く量」(ATR%)。直近14日の平均値幅と、過去5年の同じ区分の実績(5日保有)を表示する参考情報。
- * AI評価や「今どうすべきか」の判定には影響しない。計算できない銘柄(movementがnull)は何も出さない。
+ * 「動く量」(ATR%)の表示。直近14日の平均値幅と、過去5年の同じ区分の実績(5日保有)を出す参考情報。
+ * 保有銘柄カードと、候補(ランキング)カードの両方で使う。AI評価や「今どうすべきか」の判定には影響しない。
+ * 計算できない銘柄(movementがnull)は何も出さない。
+ * 検証では、動く量が中位の銘柄の平均の超過リターンが最も良く、最も動かない区分と最も動く区分はマイナスだった。
+ * そのため「動く量が大きいほど良い」とは読めないように、両端の区分には注記を付ける。
  */
-function renderMovementBlock(m) {
+function renderMovementBlock(m, { context = "holding" } = {}) {
   if (!m || !Number.isFinite(m.atrPct)) return "";
+  const total = m.bucketCount ?? 10;
   const ref = m.reference ?? {};
-  const meter = Array.from({ length: m.bucketCount ?? 10 }, (_, i) => `<i class="${i < m.bucket ? "on" : ""}"></i>`).join("");
+  const meter = Array.from({ length: total }, (_, i) => `<i class="${i < m.bucket ? "on" : ""}"></i>`).join("");
   const refText =
     ref.reach3Pct !== undefined
-      ? `過去5年の同じ区分(${m.bucket}/${m.bucketCount ?? 10}): ${ref.horizonDays ?? 5}日以内に+3%まで上がった割合 ${ref.reach3Pct}%(全体 ${ref.overallReach3Pct}%)・ほぼ動かない割合 ${ref.dormantPct}%(全体 ${ref.overallDormantPct}%)`
+      ? `過去5年の同じ区分(${m.bucket}/${total}): ${ref.horizonDays ?? 5}日以内に+3%まで上がった割合 ${ref.reach3Pct}%(全体 ${ref.overallReach3Pct}%)・ほぼ動かない割合 ${ref.dormantPct}%(全体 ${ref.overallDormantPct}%)`
       : "";
+  let note = "";
+  if (m.lowMovement) {
+    note =
+      context === "candidate"
+        ? "過去5年で最も動かない10%の区分です。買う前の参考で、売買の判断ではありません。"
+        : "過去5年で最も動かない10%の区分です。資金を他に回すかの参考で、売買の判断ではありません。";
+  } else if (m.bucket === total) {
+    note = "過去5年で最も動く10%の区分です。上がる余地も下がる余地も大きく、検証では平均の超過リターンはマイナスでした。";
+  }
   return `
     <div class="holding-movement ${m.lowMovement ? "is-low" : ""}">
       <div class="holding-movement-head">
         <span class="metric-label">動く量</span>
         <span class="num">ATR ${m.atrPct.toFixed(1)}%</span>
-        <span class="movement-meter" role="img" aria-label="動く量 ${m.bucket}/${m.bucketCount ?? 10}">${meter}</span>
+        <span class="movement-meter" role="img" aria-label="動く量 ${m.bucket}/${total}">${meter}</span>
         ${m.lowMovement ? '<span class="badge badge-muted">動きが小さい</span>' : ""}
       </div>
       ${refText ? `<div class="meta-line">${refText}</div>` : ""}
-      ${
-        m.lowMovement
-          ? '<div class="meta-line">過去5年で最も動かない10%の区分です。資金を他に回すかの参考で、売買の判断ではありません。</div>'
-          : ""
-      }
+      ${note ? `<div class="meta-line">${note}</div>` : ""}
       <div class="meta-line">データ基準日: ${esc(m.asOf ?? "-")}</div>
     </div>
   `;
+}
+
+/**
+ * 表示中の候補カード(.rank-movement の空の枠)に、動く量を後から差し込む。
+ * ランキングの表示を待たせないよう、カードを描いた後に別のAPI(/api/movement)で取得する。
+ * 取得に失敗しても何も出さないだけで、ランキングの表示には影響しない。
+ */
+async function attachMovementToCards(container) {
+  const slots = [...container.querySelectorAll("[data-movement-code]")];
+  const codes = [...new Set(slots.map((el) => el.dataset.movementCode))].slice(0, 25);
+  if (codes.length === 0) return;
+  try {
+    const byCode = await fetchJson(`/api/movement?codes=${codes.map(encodeURIComponent).join(",")}`);
+    for (const el of slots) {
+      const html = renderMovementBlock(byCode?.[el.dataset.movementCode], { context: "candidate" });
+      if (html) el.innerHTML = html;
+    }
+  } catch (err) {
+    /* 動く量は参考表示のみ。取得できなくてもランキングはそのまま表示する */
+  }
 }
 
 /**
