@@ -45,6 +45,23 @@ function currentRankingDay(now = new Date()) {
   return new Date(now.getTime() + RANKING_DAY_OFFSET_HOURS * 60 * 60 * 1000).toISOString().slice(0, 10);
 }
 
+/**
+ * 画面に出すランキング日。平日は currentRankingDay と同じ。
+ * ランキング日が土曜・日曜にあたる間(土曜17:00 JST 〜 月曜17:00 JST の前まで)は、直前の金曜のランキング日を返す。
+ * 日次の実行は平日だけなので、金曜夜の結果を土日・月曜の朝にも見られるようにするための例外。
+ * 平日は従来どおり「前回分へのフォールバックをしない」(平日に実行が失敗したとき、古い結果を今日の結果と
+ * 見間違えないため)。祝日は対象外(祝日のカレンダーを持たない)。
+ */
+function displayRankingDay(now = new Date()) {
+  const day = currentRankingDay(now);
+  const dow = new Date(`${day}T00:00:00Z`).getUTCDay(); // 0=日曜, 6=土曜
+  if (dow === 6 || dow === 0) {
+    const back = dow === 6 ? 1 : 2;
+    return new Date(Date.parse(`${day}T00:00:00Z`) - back * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  }
+  return day;
+}
+
 function jsonResponse(data, status = 200) {
   return new Response(JSON.stringify(data), {
     status,
@@ -142,7 +159,8 @@ const EVALUATION_COLUMNS = `
  * score降順で取得する。
  *
  * - ランキング日は日本時間の17:00で切り替わる（currentRankingDay参照）。
- *   前日以前の評価は表示しない。今日の実行が途中で終了しても、前日や前回完走分へのフォールバックはしない。
+ *   平日は、前日以前の評価は表示しない。今日の実行が途中で終了しても、前日や前回完走分へのフォールバックはしない。
+ *   例外として、ランキング日が土曜・日曜にあたる間だけは、直前の金曜のランキング日を渡す(displayRankingDay参照)。
  * - 「1回の実行」は generated_at（実行開始時刻。同じ実行の全評価で同一）で識別する。
  *   今日のランキング日に複数回実行された場合は、generated_at が最大の実行だけが対象になり、
  *   古い実行の評価が混ざらない。
@@ -584,7 +602,8 @@ export default {
 
       // GET /api/ranking — AI評価ランキング（D1のai_evaluationsを参照）。
       // 今日のランキング日（日本時間の17:00で切り替わる）における最新の1回の実行の評価のみ、score降順。
-      // 前日以前の評価・前回完走分へのフォールバックはしない（今日の評価が0件なら空配列）。
+      // 平日は、前日以前の評価・前回完走分へのフォールバックはしない（今日の評価が0件なら空配列）。
+      // 例外: 土曜17:00〜月曜17:00(JST)の間は、直前の金曜の実行の結果を返す(日次の実行は平日だけのため)。
       // クエリパラメータ: limit（省略時20件、上限100件）
       if (path === "/api/ranking") {
         if (!env.DB) {
@@ -598,7 +617,7 @@ export default {
             ? Math.min(limitParam, MAX_RANKING_LIMIT)
             : DEFAULT_RANKING_LIMIT;
         try {
-          const ranking = await fetchRanking(env.DB, limit, currentRankingDay());
+          const ranking = await fetchRanking(env.DB, limit, displayRankingDay());
           return jsonResponse(ranking);
         } catch (err) {
           console.error(`[worker] /api/ranking D1クエリ失敗: ${err.message}`);

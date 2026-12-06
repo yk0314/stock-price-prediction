@@ -1424,8 +1424,13 @@ await test("/api/ranking: ランキング日とlimitがD1へのbind引数に反�
       return statement;
     },
   };
-  // ランキング日 = 日本時間17:00で切り替わる日付(UTCに -8時間を加えた日付)
-  const rankingDay = new Date(Date.now() + (9 - 17) * 60 * 60 * 1000).toISOString().slice(0, 10);
+  // ランキング日 = 日本時間17:00で切り替わる日付(UTCに -8時間を加えた日付)。
+  // ただし土曜・日曜にあたる間は、直前の金曜(日次の実行は平日だけのため)。
+  let rankingDay = new Date(Date.now() + (9 - 17) * 60 * 60 * 1000).toISOString().slice(0, 10);
+  const rankingDow = new Date(`${rankingDay}T00:00:00Z`).getUTCDay();
+  if (rankingDow === 6 || rankingDow === 0) {
+    rankingDay = new Date(Date.parse(`${rankingDay}T00:00:00Z`) - (rankingDow === 6 ? 1 : 2) * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  }
 
   await worker.fetch(new Request("https://example.com/api/ranking?limit=5"), { DB: fakeDb });
   assert.deepEqual(capturedArgs, [rankingDay, 5]);

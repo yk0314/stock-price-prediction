@@ -13,7 +13,7 @@
     "probe-jquants": "node scripts/probe-jquants.mjs",
     "analyze-features": "node scripts/analyze-features.js",
     "analyze-features-jquants": "node scripts/analyze-features-jquants.js",
-    "test": "node test/unit.test.js && node --test test/trade-logic.test.js test/order-assist.test.js test/frontend-wiring.test.js test/jquants-paid.test.js test/d1-sync.test.js test/worker-d1-fallback.test.js test/d1-budget.test.js test/backtest-d1.test.js test/scheduler.test.js test/feature-study.test.js test/feature-study-long.test.js test/movement.test.js",
+    "test": "node test/unit.test.js && node --test test/trade-logic.test.js test/order-assist.test.js test/frontend-wiring.test.js test/jquants-paid.test.js test/d1-sync.test.js test/worker-d1-fallback.test.js test/d1-budget.test.js test/backtest-d1.test.js test/scheduler.test.js test/feature-study.test.js test/feature-study-long.test.js test/movement.test.js test/ranking-weekend.test.js",
     "deploy": "wrangler deploy",
     "preview": "wrangler dev"
   },
