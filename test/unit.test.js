@@ -2024,6 +2024,64 @@ await test("analyzeCandidates: 1銘柄=1リクエストで、他銘柄のコー�
   }
 });
 
+await test("保有銘柄のプロンプトは「新規に買う価値があるか」のHOLD/SELL 2択で、増し玉(BUY)を選ばせない。新規候補のプロンプトは変わらない", async () => {
+  const { buildPrompt } = await import("../src/gemini.js");
+  const held = buildPrompt(makeGeminiFeature("3001", { isHeld: true, cutoffDate: "2026-12-04" }));
+  assert.ok(held.includes('"decision": "HOLD" | "SELL"'));
+  assert.ok(!held.includes('"BUY" | "HOLD" | "SELL"'));
+  assert.ok(held.includes("保有していなかったとして"));
+  assert.ok(held.includes("新規に買う価値があるか"));
+  assert.ok(held.includes('"BUY"は使わないでください'));
+  assert.ok(held.includes("必ず\"HOLD\"か\"SELL\"のどちらかに決めてください"));
+  assert.ok(held.includes("銘柄コード 3001 1社のみ"));
+  // 足切り(tradeable)は保有銘柄には使わない
+  assert.ok(!held.includes("tradeable"));
+
+  const fresh = buildPrompt(makeGeminiFeature("3002", { isHeld: false, cutoffDate: "2026-12-04" }));
+  assert.ok(fresh.includes('"tradeable": false'));
+  assert.ok(fresh.includes('"decision": "BUY"'));
+  assert.ok(!fresh.includes('"HOLD" | "SELL"'));
+});
+
+await test("normalizeRating: 保有銘柄ではBUYをHOLD(保有継続)として扱い、HOLD/SELLはそのまま。新規候補の扱いは変わらない", async () => {
+  const { normalizeRating } = await import("../src/gemini.js");
+  assert.equal(normalizeRating({ decision: "BUY" }, { held: true }), "HOLD");
+  assert.equal(normalizeRating({ rating: "buy" }, { held: true }), "HOLD");
+  assert.equal(normalizeRating({ stance: "positive" }, { held: true }), "HOLD");
+  assert.equal(normalizeRating({ decision: "HOLD" }, { held: true }), "HOLD");
+  assert.equal(normalizeRating({ decision: "SELL" }, { held: true }), "SELL");
+  assert.equal(normalizeRating({ stance: "negative" }, { held: true }), "SELL");
+  // 新規候補・既存の呼び方は従来どおり
+  assert.equal(normalizeRating({ decision: "BUY" }), "BUY");
+  assert.equal(normalizeRating({ decision: "BUY" }, { held: false }), "BUY");
+  assert.equal(normalizeRating({ stance: "positive" }), "BUY");
+});
+
+await test("analyzeWithGemini(保有銘柄): SELL/HOLDはそのまま保存用の結果になり、BUYが返ってもHOLDにする(tradeable無しでも検証を通る)", async () => {
+  const originalFetch = global.fetch;
+  const { analyzeWithGemini } = await import("../src/gemini.js");
+  const held = (code, decision) => ({
+    code, decision, score: 40, risk: "HIGH", expectedReturn: -1.2, expectedHoldingDays: 3,
+    upsideProbability: 35, downsideRisk: 60, confidence: 55,
+  });
+  try {
+    for (const [code, decision, expected] of [["4001", "SELL", "SELL"], ["4002", "HOLD", "HOLD"], ["4003", "BUY", "HOLD"]]) {
+      global.fetch = async () => geminiJsonResponse(held(code, decision));
+      const outcome = await analyzeWithGemini("key", makeGeminiFeature(code, { isHeld: true }));
+      assert.equal(outcome.success, true, `${decision}`);
+      assert.equal(outcome.result.rating, expected, `${decision} -> ${expected}`);
+      assert.equal(outcome.result.score, 40);
+      assert.equal(outcome.result.expectedReturn, -1.2);
+    }
+    // 新規候補は従来どおりBUYのまま
+    global.fetch = async () => geminiJsonResponse(validGeminiResult("4004"));
+    const fresh = await analyzeWithGemini("key", makeGeminiFeature("4004"));
+    assert.equal(fresh.result.rating, "BUY");
+  } finally {
+    global.fetch = originalFetch;
+  }
+});
+
 await test("429: リトライ後成功する / リトライ上限で失敗扱いになる(無限リトライしない)", async () => {
   const originalFetch = global.fetch;
   const { analyzeWithGemini } = await import("../src/gemini.js");

@@ -116,15 +116,25 @@ ${JSON.stringify(data, null, 2)}
 
 /**
  * 保有銘柄の再評価向けのプロンプト。
- * 通常のスクリーニング結果に関わらず必ず評価されるため、「買う価値があるか」の足切りは行わず、
- * 常にBUY(増し玉検討)/HOLD(様子見)/SELL(売却検討)のいずれかで評価する。
+ * 通常のスクリーニング結果に関わらず必ず評価されるため、「買う価値があるか」の足切り(出力を省く除外)は行わない。
+ * 判断は新規候補と同じ基準(「今保有していなかったとして、新規に買う価値があるか」)の2択にする:
+ *   買う価値あり → HOLD(このまま保有を続ける) / 買う価値なし → SELL(売却を検討)。
+ * 増し玉(BUY)は選ばせない。3択だと真ん中のHOLDに寄りやすく、評価がほぼ全部HOLDになったため(2026-12)。
+ * 既存のscore/risk/expectedReturn等の項目と、評価の保存方法は変えない。
  */
 function buildHeldCandidatePrompt(feature) {
   const data = buildGeminiInputData(feature);
   return `あなたは日本株の短期売買（数日〜1週間程度の保有）を支援するアシスタントです。
 ${COMMON_RULES(feature)}
-この銘柄は既に保有中です。以下の数値データだけをもとに、今後数日〜1週間程度の見通しで
-「このまま保有を続けるべきか(HOLD)、増し玉を検討してよいか(BUY)、売却を検討すべきか(SELL)」を評価してください。
+この銘柄は既に保有中ですが、保有しているかどうかで見方を変えないでください。
+以下の数値データだけをもとに、
+「もし今この銘柄を保有していなかったとして、今後数日〜1週間程度（目安5営業日前後、長くても10営業日程度）で新規に買う価値があるか」
+を判定してください（新規候補と同じ基準です）。
+- 買う価値がある → このまま保有を続ける: decision は "HOLD"
+- 買う価値がない → 売却を検討する: decision は "SELL"
+増し玉（買い増し）は検討しないので、"BUY"は使わないでください。
+どちらとも言えないと感じても、真ん中に逃げず、必ず"HOLD"か"SELL"のどちらかに決めてください。
+長期的に良い会社かどうかではなく、短期的な値動きの観点で判定してください。
 このデータは特定時点（cutoffDate = ${feature.cutoffDate ?? "不明"}）までの情報のみです。
 financialsがnullの場合は、直近で開示されたデータが無いことを意味します。
 
@@ -134,8 +144,8 @@ ${JSON.stringify(data, null, 2)}
 以下のJSON形式で、JSON以外の文字を一切含めずに回答してください:
 {
   "code": "<上記データのcodeと完全に同一の値>",
-  "decision": "BUY" | "HOLD" | "SELL",
-  "score": <0-100の総合スコア>,
+  "decision": "HOLD" | "SELL",
+  "score": <0-100の総合スコア。短期的な上昇候補としての魅力度（新規候補と同じ基準）>,
   "risk": "LOW" | "MEDIUM" | "HIGH",
   "expectedReturn": <想定される数日〜1週間程度での騰落率(%)。下落見込みなら負の数>,
   "expectedHoldingDays": <想定される追加保有日数の目安。1〜10程度の整数>,
@@ -145,7 +155,7 @@ ${JSON.stringify(data, null, 2)}
 }`;
 }
 
-function buildPrompt(feature) {
+export function buildPrompt(feature) {
   return feature.isHeld ? buildHeldCandidatePrompt(feature) : buildNewCandidatePrompt(feature);
 }
 
@@ -154,12 +164,14 @@ function buildPrompt(feature) {
  * "rating"、さらに古い"stance"の順に見る。想定外の値は安全側に倒してHOLDにする。
  * （既存の評価基準そのものは変更していない）
  */
-export function normalizeRating(parsed) {
+export function normalizeRating(parsed, { held = false } = {}) {
   const raw = String(parsed?.decision ?? parsed?.rating ?? "").toUpperCase();
+  // 保有銘柄は増し玉(BUY)を選ばせない2択(HOLD/SELL)。万一BUYが返っても、保有継続(HOLD)として扱う。
+  if (held && raw === "BUY") return "HOLD";
   if (raw === "BUY" || raw === "HOLD" || raw === "SELL") return raw;
 
   const stance = String(parsed?.stance ?? "").toLowerCase();
-  if (stance === "positive") return "BUY";
+  if (stance === "positive") return held ? "HOLD" : "BUY";
   if (stance === "negative") return "SELL";
   if (stance === "neutral") return "HOLD";
   return "HOLD";
@@ -462,7 +474,7 @@ export async function analyzeWithGemini(apiKey, feature) {
         dataAsOf: feature.dataAsOf,
         predictionExecutedAt: feature.predictionExecutedAt,
         price: feature.price,
-        rating: normalizeRating(parsed),
+        rating: normalizeRating(parsed, { held: Boolean(feature.isHeld) }),
         risk: normalizeRisk(parsed),
         expectedReturn: typeof parsed.expectedReturn === "number" ? parsed.expectedReturn : null,
         expectedHoldingDays: typeof parsed.expectedHoldingDays === "number" ? parsed.expectedHoldingDays : null,
